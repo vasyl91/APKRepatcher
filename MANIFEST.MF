@@ -1,4 +1,9 @@
 Manifest-Version: 1.0
-Class-Path: . APKRepatcher_lib/zip4j/zip4j-2.11.6.jar APKRepatcher_lib/rsyntaxtextarea/rsyntaxtextarea-4.0.1.jar APKRepatcher_lib/commonio/commons-io-2.22.0.jar
-Main-Class: com.cooltrickshome.APKRepatcher
+Main-Class: com.cooltrickshome.Launcher
+Implementation-Version: 1.1.3
+Class-Path: APKRepatcher_lib/zip4j/zip4j-2.12.0.jar
+  APKRepatcher_lib/commonio/commons-io-2.22.0.jar
+  APKRepatcher_lib/rsyntaxtextarea/rsyntaxtextarea-4.1.0.jar
+  APKRepatcher_lib/flatlaf/flatlaf-3.8.jar
+  APKRepatcher_lib/gson/gson-2.15.0.jar
 

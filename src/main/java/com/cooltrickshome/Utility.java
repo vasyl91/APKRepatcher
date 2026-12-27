@@ -1,488 +1,244 @@
 package com.cooltrickshome;
 
 import java.awt.Desktop;
-import java.awt.Dimension;
-import java.awt.Font;
-import java.awt.Toolkit;
-import java.io.BufferedReader;
-import java.io.BufferedWriter;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileNotFoundException;
-import java.io.FileReader;
-import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.net.URI;
+import java.net.URISyntaxException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Properties;
-
-import javax.swing.JEditorPane;
-import javax.swing.JFrame;
-import javax.swing.JOptionPane;
+import java.util.stream.Stream;
 
 import org.apache.commons.io.FileUtils;
 import net.lingala.zip4j.ZipFile;
-import net.lingala.zip4j.exception.ZipException;
 import net.lingala.zip4j.model.ZipParameters;
-import net.lingala.zip4j.model.enums.CompressionMethod;
-import net.lingala.zip4j.model.enums.CompressionLevel;
+
+import static com.cooltrickshome.ProcessHandler.jdkTool;
+import static com.cooltrickshome.ProcessHandler.run;
 
 /**
- * Contains methods used for performing conversions
+ * Conversions and project files.
  * @author csanuragjain
- * https://cooltrickshome.blogspot.com
  */
 public class Utility {
+	static final Path base = applicationDirectory();
+	static final Path libraries = LibrarySet.root(base);
+	static Path project = base.resolve("Projects");
+	static File apkPath;
+	static int memoryAllocated = 1500;
+	static String memUnit = "m";
+	static final List<File> dexFileList = new ArrayList<>();
 
-	static String certificateName = "CERT";
-	static String pathSeparator=File.pathSeparator;
-	static String apkName = "";
-	static File apkPath = null;
-	static int memoryAllocated=1500;
-	static String heapArg="-Xmx";
-	static String memUnit="m";
-	static List<File> dexFileList = new ArrayList<>();
-	static List<File> jarFileList = new ArrayList<>();
-	static List<Process> processList = new ArrayList<>();
-
-	// Delete file windows rmdir /s /q folder
-	
-	public static void retrieveAllocatedMemory()
-	{
+	private static Path applicationDirectory() {
 		try {
+			Path path = Path.of(Utility.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+			return Files.isDirectory(path) ? Path.of("").toAbsolutePath() : path.getParent();
+		} catch (URISyntaxException e) {
+			throw new IllegalStateException(e);
+		}
+	}
+
+	public static void retrieveAllocatedMemory() {
+		Path settings = base.resolve("settings.txt");
+		if (!Files.exists(settings)) return;
+		try (InputStream input = Files.newInputStream(settings)) {
 			Properties prop = new Properties();
-			InputStream input = new FileInputStream(getSettingsFile());
 			prop.load(input);
-			memoryAllocated=Integer.parseInt(prop.getProperty("memoryAllocated"));
-			memUnit=prop.getProperty("memoryAllocatedUnit");
-			input.close();
-		} catch (Exception e) {
-			
+			int value = Integer.parseInt(prop.getProperty("memoryAllocated", "1500").trim());
+			String unit = prop.getProperty("memoryAllocatedUnit", "m").trim();
+			if (value <= 0 || !unit.matches("[mMgG]")) throw new IllegalArgumentException("Invalid heap size");
+			memoryAllocated = value;
+			memUnit = unit;
+		} catch (IOException | IllegalArgumentException e) {
+			ConsoleViewer.setText("Ignoring invalid settings.txt: " + e.getMessage());
 		}
 	}
 
-	/**
-	 * Jar sign creates CERT SF & RSA but some apk have different name like
-	 * ABC.SF This module will rename the CERT.SF & CERT.RSA to the new
-	 * certificate name
-	 * 
-	 * @param newAPKPath
-	 *            Path of the modified apk
-	 */
-	public static void repackCert(String newAPKPath) {
+	private static void java(String... args) throws IOException, InterruptedException {
+		List<String> command = new ArrayList<>(List.of(jdkTool("java"), "-Xmx" + memoryAllocated + memUnit));
+		command.addAll(Arrays.asList(args));
+		run(command.toArray(String[]::new));
+	}
 
+	public static void extractAPK(String apkPath, String outputDirectory) throws InterruptedException, IOException {
+		java("-jar", libraries.resolve("apktool/apktool.jar").toString(), "d", "-r", "-s", "-o", outputDirectory, apkPath);
+	}
+
+	public static void extractSmaliUsingAPKTool(String apkPath, String outputDirectory) throws InterruptedException, IOException {
+		java("-jar", libraries.resolve("apktool/apktool.jar").toString(), "d", "-o", outputDirectory, apkPath);
+	}
+
+	static List<String> getClassDexFiles(String apkFolder) throws IOException {
+		try (Stream<Path> files = Files.list(Path.of(apkFolder))) {
+			return files.filter(Files::isRegularFile).map(path -> path.getFileName().toString())
+					.filter(name -> name.matches("classes(?:[2-9]|[1-9][0-9]+)?\\.dex")).sorted().toList();
+		}
+	}
+
+	static void searchAndCopyDexFile() throws IOException {
+		dexFileList.clear();
+		for (String name : getClassDexFiles(getApkSource())) {
+			File dex = new File(getDexPath(), name);
+			FileUtils.copyFile(new File(getApkSource(), name), dex);
+			dexFileList.add(dex);
+		}
+		if (dexFileList.isEmpty()) throw new IOException("No classes.dex found in " + getApkSource());
+	}
+
+	// Only load the jars selected at build time, even when upgrading over an old installation.
+	private static String toolClasspath(String directory) throws IOException {
+		return LibrarySet.classpath(libraries, java.util.Set.of(directory));
+	}
+
+	private static void dexTool(String name, File input, File output, String extension) throws IOException, InterruptedException {
+		Path target = output.toPath().toAbsolutePath();
+		Path work = Files.createTempDirectory(target.getParent(), "d2j-");
 		try {
-			ZipFile zipFile = new ZipFile(newAPKPath);
-			zipFile.extractFile("META-INF" + File.separator + "CERT.RSA",
-					getProjectPath());
-			zipFile.extractFile("META-INF" + File.separator + "CERT.SF",
-					getProjectPath());
-			zipFile.removeFile("META-INF" + File.separator + "CERT.SF");
-			zipFile.removeFile("META-INF" + File.separator + "CERT.RSA");
-			File rsaFile = new File(getProjectPath() + File.separator
-					+ "META-INF" + File.separator + "CERT.RSA");
-			File sfFile = new File(getProjectPath() + File.separator
-					+ "META-INF" + File.separator + "CERT.SF");
-			File newCertFolder = new File(getProjectPath() + File.separator
-					+ "META-INF");
-			rsaFile.renameTo(new File(getProjectPath() + File.separator
-					+ "META-INF" + File.separator + certificateName + ".RSA"));
-			sfFile.renameTo(new File(getProjectPath() + File.separator
-					+ "META-INF" + File.separator + certificateName + ".SF"));
-			ZipParameters parameters = new ZipParameters();
-			parameters.setCompressionMethod(CompressionMethod.DEFLATE);
-			parameters.setCompressionLevel(CompressionLevel.NORMAL);
-			zipFile.addFolder(newCertFolder, parameters);
-
-		} catch (ZipException e) {
-			e.printStackTrace();
+			// dex2jar can exit with status 0 even after an error. Never reuse an earlier output.
+			boolean directory = extension.equals(".smali") || extension.equals(".class");
+			Path result = directory ? Files.createDirectory(work.resolve("out")) : work.resolve("out" + extension);
+			List<String> args = new ArrayList<>(List.of("-cp", toolClasspath("dex"), name));
+			if (directory) args.add("--force");
+			args.addAll(List.of("--output", result.toString(), input.getAbsolutePath()));
+			java(args.toArray(String[]::new));
+			Operation.check();
+			if (directory) {
+				try (Stream<Path> files = Files.walk(result)) {
+					if (files.noneMatch(p -> p.toString().endsWith(extension))) {
+						throw new IOException(name + " did not produce any " + extension + " files.");
+					}
+				}
+				FileUtils.copyDirectory(result.toFile(), target.toFile());
+			} else {
+				if (!Files.isRegularFile(result) || Files.size(result) == 0) {
+					throw new IOException(name + " did not produce " + output);
+				}
+				if (extension.equals(".jar")) {
+					try (java.util.zip.ZipFile jar = new java.util.zip.ZipFile(result.toFile())) {
+						if (jar.stream().noneMatch(entry -> entry.getName().endsWith(".class"))) {
+							throw new IOException("No classes in converted JAR for " + input);
+						}
+					}
+				}
+				Files.move(result, target, StandardCopyOption.REPLACE_EXISTING);
+			}
+		} finally {
+			FileUtils.deleteDirectory(work.toFile());
 		}
 	}
 
-	/**
-	 * Extract apk without decoding
-	 * 
-	 * @param apkPath
-	 *            Path of apk
-	 * @param outputDirectory
-	 *            Output directory for extraction
-	 * @throws InterruptedException
-	 * @throws IOException
-	 */
-	public static void extractAPK(String apkPath, String outputDirectory)
-			throws InterruptedException, IOException {
-		// String[] commands =
-		// {"cmd","/c","start","/B","java","-jar",getAPKToolLibraryPath(),"d",apkPath,"-rso",outputDirectory};
-		String[] commands = { "java",heapArg+memoryAllocated+memUnit, "-jar", getAPKToolLibraryPath(), "d",
-				apkPath, "-rfso", outputDirectory };
-		runProgram(commands, getProjectPath());
+	public static void changeDex2Jar(File dexFile, File outputFile) throws IOException, InterruptedException {
+		dexTool("com.googlecode.dex2jar.tools.Dex2jarCmd", dexFile, outputFile, outputFile.isDirectory() ? ".class" : ".jar");
 	}
 
-	/**
-	 * Decodes the apk and puts the content
-	 * 
-	 * @param apkPath
-	 *            Path of apk
-	 * @param outputDirectory
-	 *            Path where extracted file will be kept
-	 * @throws InterruptedException
-	 * @throws IOException
-	 */
-	public static void extractSmaliUsingAPKTool(String apkPath,
-			String outputDirectory) throws InterruptedException, IOException {
-		// String[] commands =
-		// {"cmd","/c","start","/B","java","-jar",getAPKToolLibraryPath(),"d",apkPath,"-fo",outputDirectory};
-		String[] commands = { "java",heapArg+memoryAllocated+memUnit, "-jar", getAPKToolLibraryPath(), "d",
-				apkPath, "-f","-o", outputDirectory };
-		runProgram(commands, getProjectPath());
+	public static void changeDex2Smali(File dexFile, File outputFile) throws IOException, InterruptedException {
+		dexTool("com.googlecode.d2j.smali.BaksmaliCmd", dexFile, outputFile, ".smali");
 	}
 
-	/**
-	 * Rewrites the class dex file into the new provided apk file and removes
-	 * the certificate
-	 * 
-	 * @param newAPKPath
-	 *            Path of the new modified apk
-	 * @throws ZipException
-	 */
-	public static void rewriteDexInAPK(String newAPKPath) throws ZipException {
+	public static void changeSmali2Dex(File smaliFile, File outputFile) throws IOException, InterruptedException {
+		dexTool("com.googlecode.d2j.smali.SmaliCmd", smaliFile, outputFile, ".dex");
+	}
+
+	public static void decompileJar2Java(File input, String outputDirectory) throws IOException, InterruptedException {
+		// The package path must immediately follow classes[N].dex in the editor tree.
+		java("-cp", toolClasspath("jadx"), "jadx.cli.JadxCLI",
+				"--no-res", "--output-dir-src", outputDirectory, input.getAbsolutePath());
+	}
+
+	public static void jar2Dex(String input, String output) throws IOException, InterruptedException {
+		// D8 always names its output classes.dex, even when converting classes2.jar.
+		Path target = Path.of(output).toAbsolutePath();
+		Path temp = Files.createTempDirectory(target.getParent(), "d8-");
 		try {
-			ZipFile zipFile = new ZipFile(newAPKPath);
-			List<String> classDex = getClassDexFiles(Utility.getApkSource());
-			ZipParameters parameters = new ZipParameters();
-			parameters.setIncludeRootFolder(false);
-			parameters.setCompressionMethod(CompressionMethod.DEFLATE);
-			parameters.setCompressionLevel(CompressionLevel.NORMAL);
-			for (String s : classDex) {
-				zipFile.removeFile(s);
-				zipFile.addFile(new File(Utility.getModifiedDex()
-						+ File.separator + s), parameters);
+			java("-cp", libraries.resolve("android/d8.jar").toString(), "com.android.tools.r8.D8",
+					"--lib", libraries.resolve("userLibrary/android.jar").toString(), "--output", temp.toString(), input);
+			if (Files.exists(temp.resolve("classes2.dex"))) {
+				throw new IOException("D8 produced multiple DEX files for " + input);
 			}
-			List<String> certList = getCertList(Utility.getApkSource()
-					+ File.separator + "original");
-			for (String s : certList) {
-				zipFile.removeFile("META-INF" + File.separator + s);
-			}
-		} catch (ZipException e) {
-			e.printStackTrace();
+			Operation.check();
+			Files.move(temp.resolve("classes.dex"), target, StandardCopyOption.REPLACE_EXISTING);
+		} finally {
+			FileUtils.deleteDirectory(temp.toFile());
 		}
 	}
 
-	/**
-	 * Work in progress
-	 * 
-	 * @param smaliFilePath
-	 * @throws IOException
-	 */
-	public static void retrieveModuleFromSmali(File smaliFilePath)
-			throws IOException {
-		FileReader fr = new FileReader(smaliFilePath);
-		BufferedReader br = new BufferedReader(fr);
-		String line = br.readLine();
-		while (line != null) {
-			line = br.readLine();
+	public static void signApk(String input, String output) throws IOException, InterruptedException {
+		try (SigningKey key = SigningKey.debug()) {
+			signApk(input, output, key);
 		}
 	}
 
-	/**
-	 * Retrieves the classes dex files from the input directory
-	 * 
-	 * @param apkFolder
-	 *            Folder from which dex files will be searched
-	 * @return List containing the name of dex files
-	 */
-	public static List<String> getClassDexFiles(String apkFolder) {
-		List<String> classDex = new ArrayList<>();
-		File f = new File(apkFolder);
-		File[] listFile = f.listFiles();
-		for (File f2 : listFile) {
-			if (f2.getName().contains("dex")) {
-				classDex.add(f2.getName());
-			}
+	static void signApk(String input, String output, SigningKey key) throws IOException, InterruptedException {
+		Path target = Path.of(output).toAbsolutePath();
+		if (Files.exists(target) && Files.isSameFile(Path.of(input), target)) {
+			throw new IOException("Choose a different output file. The input APK must not be overwritten.");
 		}
-		return classDex;
+		Path temp = Files.createTempDirectory(target.getParent(), "sign-");
+		try {
+			String signer = libraries.resolve("android/apksigner.jar").toString();
+			String aligned = temp.resolve("aligned.apk").toString();
+			Path signed = temp.resolve("signed.apk");
+			Operation.progress("Aligning APK", 75);
+			run(libraries.resolve("android/zipalign.exe").toString(), "-P", "16", "4", input, aligned);
+			Operation.progress("Signing APK", 85);
+			key.sign(signer, aligned, signed);
+			Operation.progress("Verifying signature", 95);
+			java("-jar", signer, "verify", signed.toString());
+			Operation.commit();
+			Files.move(signed, target, StandardCopyOption.REPLACE_EXISTING);
+		} finally {
+			FileUtils.deleteDirectory(temp.toFile());
+		}
 	}
 
-	/**
-	 * Retrieves the certificate names from the extracted apk folder
-	 * 
-	 * @param apkFolder
-	 *            Folder containing the apk data
-	 * @return Returns a List containing name of certificates within the
-	 *         meta-inf
-	 */
-	public static List<String> getCertList(String apkFolder) {
-		List<String> certName = new ArrayList<>();
-		File f = new File(apkFolder + File.separator + "META-INF");
-		File[] listFile = f.listFiles();
-		for (File f2 : listFile) {
-			if (f2.getName().contains("RSA") || f2.getName().contains("SF")) {
-				String fileName = f2.getName();
-				certificateName = fileName.substring(0, fileName.indexOf("."))
-						.trim();
-				certName.add(fileName);
-			}
+	static Path buildApk() throws IOException, InterruptedException {
+		try (SigningKey key = SigningKey.debug()) {
+			return buildApk(key);
 		}
-		return certName;
 	}
 
-	/**
-	 * It runs the program from the provided working directory
-	 * 
-	 * @param program
-	 *            Program which would be run
-	 * @param workingDir
-	 *            Directory from which program would be run
-	 * @return returns 0 if success else 1
-	 * @throws InterruptedException
-	 * @throws IOException
-	 */
-	public static int runProgram(String[] program, String workingDir)
-			throws InterruptedException, IOException {
-		int errorFound = 0;
-		String commandRun="";
-		for(String command:program){
-			commandRun+=command+" ";
+	static Path buildApk(SigningKey key) throws IOException, InterruptedException {
+		Operation.progress("Preparing APK", 5);
+		if (apkPath == null || dexFileList.isEmpty()) throw new IOException("Open a project first.");
+		Path output = project.resolve("newSigned.apk");
+		if (Files.exists(output) && Files.isSameFile(apkPath.toPath(), output)) {
+			output = project.resolve("rebuiltSigned.apk");
 		}
-		ConsoleViewer.setText(commandRun);
-		Process proc = Runtime.getRuntime().exec(program, null,
-				new File(workingDir));
-		processList.add(proc);
-		ProcessHandler inputStream = new ProcessHandler(proc.getInputStream(),
-				"INPUT");
-		ProcessHandler errorStream = new ProcessHandler(proc.getErrorStream(),
-				"ERROR");
-		/* start the stream threads */
-		inputStream.start();
-		errorStream.start();
-
-		if (0 == proc.waitFor()) {
-			ConsoleViewer.setText("Process completed successfully");
-		} else {
-			ConsoleViewer
-					.setText("Encountered errors/warnings while running this program");
-		}
-		processList.remove(proc);
-		return errorFound;
-	}
-
-	/**
-	 * Searches & Copies the classes.dex files from apkSource Folder to dexFile
-	 * folder. Since apk may have multiple dex files so would retrieve all and
-	 * store in dexFileList
-	 * 
-	 * @param apkSource
-	 *            Folder from where dex file would be copied
-	 * @param dexFolder
-	 *            Folder where dex files from source folder would be copied
-	 * @throws IOException
-	 */
-	public static void searchAndCopyDexFile(String apkSource, String dexFolder)
-			throws IOException {
-		File source = new File(apkSource);
-		File[] f = source.listFiles();
-		for (File f1 : f) {
-			if (f1.getName().contains(".dex")) {
-				try {
-					File dexFile = new File(dexFolder + File.separator
-							+ f1.getName());
-					FileUtils.copyFile(f1, dexFile);
-					dexFileList.add(dexFile);
-				} catch (IOException e) {
-					ConsoleViewer.setText("Unable to copy dex file. "
-							+ e.getMessage());
-					throw new IOException();
+		Path temp = Files.createTempFile(project, "unsigned-", ".apk");
+		try {
+			Files.copy(apkPath.toPath(), temp, StandardCopyOption.REPLACE_EXISTING);
+			try (ZipFile apk = new ZipFile(temp.toFile())) {
+				int count = 0;
+				for (File dex : dexFileList) {
+					Operation.progress("Packaging " + dex.getName(), 10 + 60 * count++ / dexFileList.size());
+					File classes = new File(getClassFile(), dex.getName());
+					// Leave unmodified DEX files intact. Recompiling all of them is lossy.
+					if (!classes.isDirectory() || FileUtils.listFiles(classes, new String[]{"class"}, true).isEmpty()) continue;
+					String jarName = dex.getName().replace(".dex", ".jar");
+					File jar = new File(getModifiedJar(), jarName);
+					FileUtils.copyFile(new File(getDex2JarPath(), jarName), jar);
+					try (ZipFile archive = new ZipFile(jar)) {
+						ZipParameters params = new ZipParameters();
+						params.setIncludeRootFolder(false);
+						params.setExcludeFileFilter(f -> f.isFile() && !f.getName().endsWith(".class"));
+						archive.addFolder(classes, params);
+					}
+					File modified = new File(getModifiedDex(), dex.getName());
+					jar2Dex(jar.getAbsolutePath(), modified.getAbsolutePath());
+					apk.addFile(modified);
 				}
 			}
+			signApk(temp.toString(), output.toString(), key);
+			return output;
+		} finally {
+			Files.deleteIfExists(temp);
 		}
-	}
-
-	/**
-	 * Extra function Converts dex file to Jar
-	 * 
-	 * @param dexFile
-	 *            Input dex file to be converted to Jar
-	 * @param outputFile
-	 *            Resulting jar file
-	 * @throws IOException
-	 * @throws InterruptedException
-	 * @throws JadxException
-	 */
-	public static void changeDex2Jar(File dexFile, File outputFile)
-			throws InterruptedException, IOException {
-		// Dex2jarCmd.main(new
-		// String[]{"--force","--output",outputFile.getAbsolutePath(),dexFile.getAbsolutePath()});
-		String[] commands = { "java",heapArg+memoryAllocated+memUnit, "-cp",
-				"."+pathSeparator + getDexLibraryPath() + File.separator + "*",
-				getDexHelperClassName(), "dex2Jar", dexFile.getAbsolutePath(),
-				outputFile.getAbsolutePath() };
-		runProgram(commands, getHelperPath());
-	}
-
-	/**
-	 * Converts dex format file to smali
-	 * 
-	 * @param dexFile
-	 *            input dex file
-	 * @param outputFile
-	 *            output smali file
-	 * @throws InterruptedException
-	 * @throws IOException
-	 */
-	public static void changeDex2Smali(File dexFile, File outputFile)
-			throws InterruptedException, IOException {
-		// BaksmaliCmd.main(new
-		// String[]{"--force","--output",outputFile.getAbsolutePath(),dexFile.getAbsolutePath()});
-		String[] commands = { "java",heapArg+memoryAllocated+memUnit, "-cp",
-				"."+pathSeparator + getDexLibraryPath() + File.separator + "*",
-				getDexHelperClassName(), "dex2Smali",
-				dexFile.getAbsolutePath(), outputFile.getAbsolutePath() };
-		runProgram(commands, getHelperPath());
-	}
-
-	/**
-	 * Change smali format file to dex
-	 * 
-	 * @param smaliFile
-	 *            input smali file
-	 * @param outputFile
-	 *            output dex file
-	 * @throws InterruptedException
-	 * @throws IOException
-	 */
-	public static void changeSmali2Dex(File smaliFile, File outputFile)
-			throws InterruptedException, IOException {
-		// SmaliCmd.main(new
-		// String[]{"--output",outputFile.getAbsolutePath(),dexFile.getAbsolutePath()});
-		String[] commands = { "java",heapArg+memoryAllocated+memUnit, "-cp",
-				"."+pathSeparator + getDexLibraryPath() + File.separator + "*",
-				getDexHelperClassName(), "smali2Dex",
-				smaliFile.getAbsolutePath(), outputFile.getAbsolutePath() };
-		runProgram(commands, getHelperPath());
-	}
-
-	/**
-	 * Decompiles the jar file to source java into the outputSourceDirectory
-	 * 
-	 * @param jarPath
-	 *            Path of the dex file to be decompiled
-	 * @param outputSourceDirectory
-	 *            Output directory where decompiled files would be kept
-	 * @throws Exception
-	 */
-	public static void decompileJar2Java(File jarPath,
-			String outputSourceDirectory) throws Exception {
-		/*
-		 * JadxDecompiler jadx = new JadxDecompiler(); jadx.setOutputDir(new
-		 * File(outputSourceDirectory)); jadx.loadFile(jarPath); jadx.save(); if
-		 * (jadx.getErrorsCount() != 0) { jadx.printErrorsReport(); } else {
-		 * ConsoleViewer.setText("Completed"); }
-		 */
-		String[] commands = { "java",heapArg+memoryAllocated+memUnit,"-cp",
-				"."+pathSeparator + getJadLibraryPath() + File.separator + "*",
-				getJadHelperClassName(), "jadx", jarPath.getAbsolutePath(),
-				outputSourceDirectory };
-		runProgram(commands, getHelperPath());
-	}
-
-	public static void destroyDanglingProcess(){
-    	for(Process p:processList){
-    		try{p.destroyForcibly();} catch(Exception e){e.printStackTrace();}
-    	}
-	}
-	
-	/**
-	 * Sleeps and free up memory
-	 * 
-	 * @param sec
-	 */
-	public static void sleep(int sec) {
-		try {
-			Thread.sleep(sec * 1000);
-			System.gc();
-		} catch (Exception e) {
-
-		}
-	}
-
-	/**
-	 * Converts jar to dex
-	 * 
-	 * @param modJarPath
-	 *            Path containing jar
-	 * @throws InterruptedException
-	 * @throws IOException
-	 */
-	public static void changeJar2Dex(String modJarPath)
-			throws InterruptedException, IOException {
-		File source = new File(modJarPath);
-		File[] f = source.listFiles();
-		for (File f1 : f) {
-			if (f1.getName().contains(".jar")) {
-				jar2Dex(f1.getAbsolutePath(), Utility.getModifiedDex()
-						+ File.separator + f1.getName().replace(".jar", ".dex"));
-				sleep(1);
-			}
-		}
-	}
-
-	/**
-	 * Sign passed apk with new name
-	 * 
-	 * @param input
-	 *            original apk
-	 * @param output
-	 *            signed apk new name
-	 * @throws InterruptedException
-	 * @throws IOException
-	 */
-	public static void signApk(String input, String output)
-			throws InterruptedException, IOException {
-		String[] commands = { "java",heapArg+memoryAllocated+memUnit, "-cp",
-				"."+pathSeparator + getDexLibraryPath() + File.separator + "*",
-				getDexHelperClassName(), "signApk", input, output };
-		runProgram(commands, getHelperPath());
-	}
-
-	/**
-	 * Converts jar to dex format
-	 * 
-	 * @param jarPath
-	 *            input jar file path
-	 * @param outputPath
-	 *            output file path
-	 * @throws InterruptedException
-	 * @throws IOException
-	 */
-	public static void jar2Dex(String jarPath, String outputPath)
-			throws InterruptedException, IOException {
-		// Jar2Dex.main(new String[]{"--force","--output",outputPath,jarPath});
-		String[] commands = { "java",heapArg+memoryAllocated+memUnit, "-cp",
-				"."+pathSeparator + getDexLibraryPath() + File.separator + "*",
-				getDexHelperClassName(), "jar2Dex", jarPath, outputPath };
-		runProgram(commands, getHelperPath());
-	}
-
-	/**
-	 * Converts the passes class to dex format
-	 * 
-	 * @param classPath
-	 *            class file
-	 * @param dexPath
-	 *            output file path
-	 * @throws InterruptedException
-	 * @throws IOException
-	 */
-	public static void changeClass2Dex(String classPath, String dexPath)
-			throws InterruptedException, IOException {
-		// Jar2Dex.main(new String[]{"--force","--output",dexPath,classPath});
-		String[] commands = { "java",heapArg+memoryAllocated+memUnit, "-cp",
-				"."+pathSeparator + getDexLibraryPath() + File.separator + "*",
-				getDexHelperClassName(), "class2Dex", classPath, dexPath };
-		runProgram(commands, getHelperPath());
 	}
 
 	/**
@@ -504,6 +260,7 @@ public class Utility {
 		}
 		List<String> classesFoundList = new ArrayList<>();
 		String[] classList = directorySearch.list();
+		if (classList == null) return classesFoundList;
 		classesFoundList.add(firstPart + lastPart);
 		for (String c : classList) {
 			if (c.startsWith(firstPart + "$") && c.endsWith(lastPart)) {
@@ -534,6 +291,7 @@ public class Utility {
 		classesFoundList.add(new File(directorySearch + File.separator
 				+ firstPart + lastPart));
 		File[] classList = directorySearch.listFiles();
+		if (classList == null) return classesFoundList;
 		for (File c : classList) {
 			if (c.getName().startsWith(firstPart + "$")
 					&& c.getName().endsWith(lastPart)) {
@@ -543,346 +301,38 @@ public class Utility {
 		return classesFoundList;
 	}
 
-	/**
-	 * Writes the filecontent to the provided file
-	 * 
-	 * @param newFilePath
-	 *            File on which content would be written
-	 * @param contentToBeWritten
-	 *            Content to be written to file
-	 * @throws IOException
-	 */
-	public static void writeFile(String newFilePath, String contentToBeWritten)
-			throws IOException {
-		File f = new File(newFilePath);
-		f.getParentFile().mkdirs();
-		FileWriter fw = new FileWriter(newFilePath);
-		BufferedWriter bw = new BufferedWriter(fw);
-		bw.write(contentToBeWritten);
-		bw.flush();
-		bw.close();
-		fw.close();
+	public static void writeFile(String newFilePath, String content) throws IOException {
+		Path file = Path.of(newFilePath);
+		Files.createDirectories(file.getParent());
+		Files.writeString(file, content);
 	}
 
-	/**
-	 * Compiles the java file at provided filepath using libraryDir as classpath
-	 * Example filepath
-	 * classes.dex\com\blogspot\cooltrickshome\simpleproject\MainActivity.java
-	 * Module will remove classes.dex\ from input
-	 * 
-	 * @param file
-	 *            File path relative to javaCode folder
-	 * @param libraryDir
-	 *            Defines the directory for classpath
-	 * @param compileDir
-	 *            Defines the File directory from which compilation would happen
-	 * @throws Exception
-	 */
-	public static void compileFile(String file, String libraryDir,
-			File compileDir) throws Exception {
-		String dexFileName = "", jarFilePath = "";
-		// file=file.replaceFirst(File.separator+File.separator, "");
-		dexFileName = file.substring(0, file.indexOf(File.separator));
-		jarFilePath = Utility.getModifiedJar() + File.separator + "*";
-		file = file.substring(file.indexOf("dex") + 4, file.length());
-		// String[] commands =
-		// {"cmd","/c","start","cmd","/k","javac","-cp","."+pathSeparator+jarFilePath+";"+libraryDir+File.separator+"*",file};
-		String[] commands = { "javac", "-cp",
-				"."+pathSeparator + jarFilePath + ";" + libraryDir + File.separator + "*",
-				file };
-		String compileCommand = "";
-		for (String command : commands) {
-			compileCommand += command + " ";
-		}
-		ConsoleViewer.setText("Compiling: " + compileCommand);
-		// Runtime.getRuntime().exec(commands,null,compileDir);
-		runProgram(commands, compileDir.getAbsolutePath());
+	static void compileFile(Path source, Path classes, Path output) throws IOException, InterruptedException {
+		String classpath = String.join(File.pathSeparator, classes.toString(),
+				getModifiedJar() + File.separator + "*", libraries.resolve("userLibrary/android.jar").toString(),
+				getLibraryPath() + File.separator + "*");
+		run(jdkTool("javac"), "-proc:none", "-encoding", "UTF-8", "--release", "8", "-Xlint:-options",
+				"-cp", classpath, "-d", output.toString(), source.toString());
 	}
 
-	/**
-	 * Updates the jar file with the new class file changes
-	 * 
-	 * @throws Exception
-	 */
-	public static void repackageJar() throws Exception {
-		File classFiles = new File(getClassFile());
-		File[] classFolders = classFiles.listFiles();
-		for (File f : classFolders) {
-			String modifiedJarName = getModifiedJar() + File.separator
-					+ f.getName().replace(".dex", ".jar");
-			ConsoleViewer
-					.setText("Started packaging jar at " + modifiedJarName);
-			// String[] commands =
-			// {"cmd","/c","start","/B","jar","vfu",modifiedJarName,"*"};
-			String[] commands = { "jar", "vfu", modifiedJarName, "*" };
-			runProgram(commands, f.getAbsolutePath());
-		}
-		ConsoleViewer.setText("Jar packaging complete");
-	}
+	public static String getProjectPath()    { return project.toString(); }
+	public static String getLibraryPath()    { return base.resolve("APKRepatcher_lib/userLibrary").toString(); }
+	public static String getIconPath()       { return libraries.resolve("icon/icon.png").toString(); }
+	public static String getDexPath()        { return project.resolve("dexFile").toString(); }
+	public static String getDex2JarPath()    { return project.resolve("dex2Jar").toString(); }
+	public static String getClassFile()      { return project.resolve("classFile").toString(); }
+	public static String getJavaCodeFolder() { return project.resolve("javaCode").toString(); }
+	public static String getApkSource()      { return project.resolve("apkSource").toString(); }
+	public static String getApkToolSource()  { return project.resolve("apkToolSource").toString(); }
+	public static String getModifiedJar()    { return project.resolve("modifiedJar").toString(); }
+	public static String getModifiedDex()    { return project.resolve("modifiedDex").toString(); }
+	public static String getSmaliPath()      { return project.resolve("smali").toString(); }
 
-	/**
-	 * Used to open the url passed
-	 * 
-	 * @param uri
-	 *            URL to be opened in browser
-	 */
 	public static void open(URI uri) {
-		if (Desktop.isDesktopSupported()) {
-			Desktop desktop = Desktop.getDesktop();
-			try {
-				desktop.browse(uri);
-			} catch (Exception e) {
-				Font font = new Font(Font.SANS_SERIF, Font.PLAIN, 16);
-				JFrame f = new JFrame("URL to open");
-				JEditorPane ed = new JEditorPane();
-				ed.setFont(font);
-				ed.setText("Java is not able to launch links on your computer.\nRequest you to kindly open below link manually \n"
-						+ uri.toString());
-				f.add(ed);
-				Dimension dim = Toolkit.getDefaultToolkit().getScreenSize();
-				f.setSize(500, 200);
-				f.setLocation(dim.width / 2 - f.getSize().width / 2, dim.height
-						/ 2 - f.getSize().height / 2);
-				f.setVisible(true);
-				f.setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
-			}
-		} else {
-			Font font = new Font(Font.SANS_SERIF, Font.PLAIN, 16);
-			JFrame f = new JFrame("URL to open");
-			JEditorPane e = new JEditorPane();
-			e.setFont(font);
-			e.setText("Java is not able to launch links on your computer.\nRequest you to kindly open below link manually \n"
-					+ uri.toString());
-			f.add(e);
-			Dimension dim = Toolkit.getDefaultToolkit().getScreenSize();
-			f.setSize(500, 200);
-			f.setLocation(dim.width / 2 - f.getSize().width / 2, dim.height / 2
-					- f.getSize().height / 2);
-			f.setVisible(true);
-			f.setDefaultCloseOperation(JFrame.DISPOSE_ON_CLOSE);
+		try {
+			Desktop.getDesktop().browse(uri);
+		} catch (IOException | UnsupportedOperationException e) {
+			javax.swing.JOptionPane.showMessageDialog(null, "Open this link in your browser:\n" + uri);
 		}
 	}
-
-	/**
-	 * Contains the base path where everything lies
-	 * 
-	 * @return
-	 */
-	public static String getBasePath() {
-		File f = new File("");
-		return f.getAbsolutePath();
-	}
-	
-	/**
-	 * Contains the settings.txt having memory information
-	 * 
-	 * @return
-	 */
-	public static String getSettingsFile() {
-		return getBasePath()+File.separator+"settings.txt";
-	}
-
-	/**
-	 * Returns the project path
-	 * 
-	 * @return
-	 */
-	public static String getProjectPath() {
-		return getBasePath() + File.separator + "Projects" + File.separator
-				+ apkName;
-	}
-
-	/**
-	 * Contain library to be used by user while compilation
-	 * 
-	 * @return
-	 */
-	public static String getLibraryPath() {
-		return getBasePath() + File.separator + "APKRepatcher_lib" + File.separator
-				+ "userLibrary";
-	}
-
-	/**
-	 * Contains jad library
-	 * 
-	 * @return
-	 */
-	public static String getJadLibraryPath() {
-		return getBasePath() + File.separator + "APKRepatcher_lib" + File.separator
-				+ "jadx";
-	}
-
-	/**
-	 * Contains the software icon
-	 * 
-	 * @return
-	 */
-	public static String getIconPath() {
-		return getBasePath() + File.separator + "APKRepatcher_lib" + File.separator
-				+ "icon" + File.separator + "icon.png";
-	}
-
-	/**
-	 * Contains the dex library for conversion
-	 * 
-	 * @return
-	 */
-	public static String getDexLibraryPath() {
-		return getBasePath() + File.separator + "APKRepatcher_lib" + File.separator
-				+ "dex";
-	}
-
-	/**
-	 * Program for utilizing jad
-	 * 
-	 * @return
-	 */
-	public static String getJadHelperClassName() {
-		return "com.cooltrickshome.helper.RunProgramJad";
-	}
-
-	/**
-	 * Program for utilizing dex library
-	 * 
-	 * @return
-	 */
-	public static String getDexHelperClassName() {
-		return "com.cooltrickshome.helper.RunProgramDex";
-	}
-
-	/**
-	 * Path for apktool.jar
-	 * 
-	 * @return
-	 */
-	public static String getAPKToolLibraryPath() {
-		return getBasePath() + File.separator + "APKRepatcher_lib" + File.separator
-				+ "apktool" + File.separator + "apktool.jar";
-	}
-
-	/**
-	 * Contains the dex from original apk
-	 * 
-	 * @return
-	 */
-	public static String getDexPath() {
-		return getProjectPath() + File.separator + "dexFile";
-	}
-
-	/**
-	 * Contains the jar from original apk
-	 * 
-	 * @return
-	 */
-	public static String getDex2JarPath() {
-		return getProjectPath() + File.separator + "dex2Jar";
-	}
-
-	/**
-	 * Contains the compiled class files of apk
-	 * 
-	 * @return
-	 */
-	public static String getClassFile() {
-		return getProjectPath() + File.separator + "classFile";
-	}
-
-	/**
-	 * Contains the source code of apk
-	 * 
-	 * @return
-	 */
-	public static String getJavaCodeFolder() {
-		return getProjectPath() + File.separator + "javaCode";
-	}
-
-	/**
-	 * Contains apk source with no decoding, used to extract dex
-	 * 
-	 * @return
-	 */
-	public static String getApkSource() {
-		return getProjectPath() + File.separator + "apkSource";
-	}
-
-	/**
-	 * Contains the decoded apk source
-	 * 
-	 * @return
-	 */
-	public static String getApkToolSource() {
-		return getProjectPath() + File.separator + "apkToolSource";
-	}
-
-	/**
-	 * Contains the modified jar files
-	 * 
-	 * @return
-	 */
-	public static String getModifiedJar() {
-		return getProjectPath() + File.separator + "modifiedJar";
-	}
-
-	/**
-	 * Contains the converted dex files
-	 * 
-	 * @return
-	 */
-	public static String getModifiedDex() {
-		return getProjectPath() + File.separator + "modifiedDex";
-	}
-
-	/**
-	 * Used when smali editing is used
-	 * 
-	 * @return
-	 */
-	public static String getSmaliPath() {
-		return getProjectPath() + File.separator + "smali";
-	}
-
-	/**
-	 * Path of helper class containing conversion logic
-	 * 
-	 * @return
-	 */
-	public static String getHelperPath() {
-		return getBasePath() + File.separator + "APKRepatcher_lib" + File.separator
-				+ "helper";
-	}
-
-	/**
-	 * Makes the folder required by project
-	 */
-	public static void prepareProject() {
-		dexFileList = new ArrayList<>();
-		jarFileList = new ArrayList<>();
-		File fi = new File(getProjectPath());
-		fi.mkdirs();
-		File f = new File(getProjectPath() + File.separator + "dexFile");
-		f.mkdirs();
-		File f2 = new File(getProjectPath() + File.separator + "javaCode");
-		f2.mkdirs();
-		File f3 = new File(getProjectPath() + File.separator + "dex2jar");
-		f3.mkdirs();
-		File f4 = new File(getProjectPath() + File.separator + "classFile");
-		f4.mkdirs();
-		File f5 = new File(getProjectPath() + File.separator + "modifiedJar");
-		f5.mkdirs();
-		File f6 = new File(getProjectPath() + File.separator + "modifiedDex");
-		f6.mkdirs();
-		File f7 = new File(getSmaliPath());
-		f7.mkdirs();
-		APKRepatcher.tabPane.removeAll();
-		APKRepatcher.openedTabs.clear();
-	}
-
-	/**
-	 * Delete the extracted apk folder
-	 */
-	public static void deleteProjectFile() {
-		File f = new File(getApkSource());
-		f.delete();
-	}
-
 }

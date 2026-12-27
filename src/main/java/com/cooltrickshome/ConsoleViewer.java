@@ -1,29 +1,21 @@
 package com.cooltrickshome;
 
-/**
- * Helps make changes to console in GUI
- * @author csanuragjain
- * https://cooltrickshome.blogspot.com
- */
-public class ConsoleViewer {
+import javax.swing.SwingUtilities;
 
-	/**
-	 * Clears the console
-	 */
+/** Send process output to the Swing event thread, or to stdout for CLI tests. */
+public final class ConsoleViewer {
 	public static void cleanConsole() {
-		APKRepatcher.consoleArea.setText("");
+		SwingUtilities.invokeLater(() -> APKRepatcher.consoleArea.setText(""));
 	}
 
-	/**
-	 * Writes on console
-	 * 
-	 * @param text
-	 *            Text to be written
-	 */
 	public static void setText(String text) {
-		APKRepatcher.consoleArea.append(text + "\n");
-		APKRepatcher.consoleArea.setCaretPosition(APKRepatcher.consoleArea
-				.getDocument().getLength());
+		if (APKRepatcher.consoleArea == null) {
+			System.out.println(text);
+			return;
+		}
+		SwingUtilities.invokeLater(() -> {
+			APKRepatcher.consoleArea.append(text + "\n");
+			APKRepatcher.consoleArea.setCaretPosition(APKRepatcher.consoleArea.getDocument().getLength());
+		});
 	}
-
 }

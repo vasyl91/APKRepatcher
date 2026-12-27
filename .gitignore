@@ -10,3 +10,13 @@
 
 # virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
 hs_err_pid*
+
+/target/repatcher-cache/
+/target/dist/
+/target/test-run/
+/target/package-*/
+/target/APKRepatcher-*-windows.zip
+/APKRepatcher_lib/android/
+/preferences.properties
+/.library-updates/
+/__pycache__/
