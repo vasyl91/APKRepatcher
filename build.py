@@ -127,6 +127,9 @@ def build(stage):
         shutil.copyfile(ROOT / name, dist / name)
     # Archive only staged files and defaults. Never include a user's projects, settings or local keys.
     version = (ROOT / "VERSION").read_text().strip()
+    preview = Path("docs/images") / f"apkrepatcher-{version}.png"
+    (dist / preview.parent).mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(ROOT / preview, dist / preview)
     package = stage / f"APKRepatcher-{version}-windows.zip"
     with ZipFile(package, "w", ZIP_DEFLATED, compresslevel=2) as archive:
         archive.writestr("Projects/", b"")
